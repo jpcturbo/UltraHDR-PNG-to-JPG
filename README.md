@@ -4,6 +4,8 @@ A Windows desktop drag-and-drop GUI built with **Python**, **PySide6**, and **Qt
 
 > **Scope Note:** This current version is intentionally hardcoded for **PNG (`32-bit PQ Rec.2020`) → Ultra HDR Gain Map JPEG (`_uhdr.jpg`)**. Because the underlying `ffmpeg` + `libultrahdr` pipeline already supports raw/HDR streams and HEIF/AVIF targets, future versions can be extended to accept additional HDR input formats (e.g., OpenEXR, 16-bit TIFF, HLG/AVIF) or output containers without changing the core architecture.
 
+![UltraHDRConverter UI](assets/screenshot.jpg)
+
 ---
 
 ## Features
@@ -28,7 +30,8 @@ A Windows desktop drag-and-drop GUI built with **Python**, **PySide6**, and **Qt
 ```text
 UltraHDRConverter/
 ├── assets/
-│   └── UltraHDRConverter.ico       # Multi-resolution Windows app icon
+│   ├── UltraHDRConverter.ico       # Multi-resolution Windows app icon
+│   └── screenshot.jpg              # Application screenshot
 ├── src/
 │   ├── converter.py                # Core FFmpeg + ultrahdr_app conversion & social export logic
 │   ├── main.py                     # PySide6 controller, QThread worker queue, Windows 11 DWM dark title bar
