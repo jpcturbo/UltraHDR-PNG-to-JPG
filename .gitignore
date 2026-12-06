@@ -1,0 +1,24 @@
+# Local user configuration (stores personal output_dir path)
+config.json
+
+# Python virtual environment & bytecode
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Downloaded / compiled CLI binaries (exceeds GitHub 100 MB per-file limit)
+tools/
+_build/
+
+# Temporary / test / build artifacts
+.pytest_cache/
+*.raw
+*.log
+
+# OS / IDE clutter
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store
