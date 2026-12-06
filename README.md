@@ -68,3 +68,11 @@ UltraHDRConverter/
 ## Notes on Binaries
 
 - `ffmpeg.exe` and `ffprobe.exe` exceed GitHub's 100 MB per-file push limit, so `tools/`, `.venv/`, and `config.json` are excluded in `.gitignore` and populated locally by `setup.ps1`.
+
+---
+
+## License
+
+Licensed under the [MIT License](LICENSE) — Copyright (c) 2026 Jeff Chojnacki. Free to use, modify, and distribute with attribution.
+
+Third-party tools downloaded or built separately by `setup.ps1` (`FFmpeg`, `libultrahdr`, and `PySide6`) remain subject to their own respective licenses.
