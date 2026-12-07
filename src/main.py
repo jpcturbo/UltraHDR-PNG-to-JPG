@@ -7,7 +7,6 @@ import os
 import subprocess
 import sys
 from collections import deque
-from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -286,6 +285,10 @@ class AppController(QObject):
     @Property(str, notify=outputDirChanged)
     def outputDir(self) -> str:  # noqa: N802
         return self._output_dir
+
+    @Property(QUrl, notify=outputDirChanged)
+    def outputDirUrl(self) -> QUrl:  # noqa: N802
+        return QUrl.fromLocalFile(self._output_dir)
 
     @outputDir.setter
     def outputDir(self, value: str) -> None:
@@ -622,6 +625,8 @@ def apply_windows_dark_titlebar(window: QQuickWindow) -> None:
     if sys.platform != "win32" or QGuiApplication.platformName() != "windows":
         return
     try:
+        from ctypes import wintypes
+
         hwnd = wintypes.HWND(int(window.winId()))
         dwmapi = ctypes.windll.dwmapi
         dark_mode = ctypes.c_int(1)

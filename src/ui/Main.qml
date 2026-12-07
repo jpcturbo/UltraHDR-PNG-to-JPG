@@ -906,7 +906,7 @@ ApplicationWindow {
     FolderDialog {
         id: outputFolderDialog
         title: "Select Output Folder"
-        currentFolder: "file:///" + backend.outputDir.replace(/\\/g, "/")
+        currentFolder: backend.outputDirUrl
         onAccepted: backend.setOutputDirFromUrl(selectedFolder.toString())
     }
 
