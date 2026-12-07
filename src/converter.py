@@ -49,9 +49,13 @@ def save_configured_output_dir(output_dir: Path, config_path: Path = CONFIG_PATH
 SOCIAL_PNG_LONG_AXIS = 2048
 SOCIAL_JPG_PROFILES: tuple[tuple[str, int], ...] = (
     ("-FB", 2048),
-    ("-IG", 1440),
+    ("-IG", 1080),
     ("-WA", 1600),
 )
+IG_MIN_WIDTH = 320           # Below 320 px width, Instagram upscales to 320 px
+IG_MAX_WIDTH = 1080          # Above 1080 px width, Instagram downscales to 1080 px
+IG_MIN_ASPECT_RATIO = 0.75   # 3:4 portrait (1080x1440 max uncropped IG feed ratio)
+IG_MAX_ASPECT_RATIO = 1.91   # 1.91:1 landscape (1080x566 max uncropped IG feed ratio)
 
 
 @dataclass(frozen=True)
@@ -64,6 +68,7 @@ class ConversionResult:
     height: int
     peak_nits: int
     extra_outputs: tuple[Path, ...] = ()
+    warnings: tuple[str, ...] = ()
 
 
 class ConversionError(RuntimeError):
@@ -108,6 +113,39 @@ def resolve_output_path(
         if not candidate.exists():
             return candidate
         index += 1
+
+
+def is_instagram_aspect_ratio_compatible(width: int, height: int) -> bool:
+    """Return True if dimensions fit Instagram's uncropped feed range (3:4 to 1.91:1)."""
+    if width <= 0 or height <= 0:
+        return False
+    ratio = width / height
+    return IG_MIN_ASPECT_RATIO <= ratio <= IG_MAX_ASPECT_RATIO
+
+
+def compute_instagram_max_dims(src_w: int, src_h: int, require_even: bool = True) -> tuple[int, int]:
+    """Return Instagram's max un-downscaled (1080 px wide) dimensions for the image's ratio."""
+    if src_w <= 0 or src_h <= 0:
+        raise ValueError("Source dimensions must be positive.")
+    raw_h = IG_MAX_WIDTH * (src_h / src_w)
+    if require_even:
+        max_h = max(2, 2 * round(raw_h / 2))
+    else:
+        max_h = max(1, round(raw_h))
+    return IG_MAX_WIDTH, max_h
+
+
+def compute_instagram_target_dims(
+    src_w: int,
+    src_h: int,
+    require_even: bool = True,
+) -> tuple[int, int]:
+    """Scale down to 1080 px width when wider; preserve smaller dimensions without upscaling."""
+    if src_w <= IG_MAX_WIDTH:
+        if require_even:
+            return max(2, src_w - (src_w % 2)), max(2, src_h - (src_h % 2))
+        return src_w, src_h
+    return compute_instagram_max_dims(src_w, src_h, require_even=require_even)
 
 
 def compute_resized_dims(
@@ -325,6 +363,8 @@ def _encode_uhdr_jpeg(
             "2",
             "-R",
             "0",
+            "-M",
+            "0",
             "-L",
             str(peak_nits),
             "-q",
@@ -387,6 +427,7 @@ def convert_png_to_uhdr(
         resolved_peak_nits = target_peak_nits
 
     extra_outputs: list[Path] = []
+    warnings: list[str] = []
     with tempfile.TemporaryDirectory(prefix="uhdr_") as tmp_dir:
         tmp_path = Path(tmp_dir)
         raw_file = tmp_path / f"{input_path.stem}_tmp.raw"
@@ -432,8 +473,31 @@ def convert_png_to_uhdr(
             )
             extra_outputs.append(sm_png)
 
-            for postfix, long_axis in SOCIAL_JPG_PROFILES:
-                tw, th = compute_resized_dims(width, height, long_axis, require_even=True)
+            for postfix, profile_limit in SOCIAL_JPG_PROFILES:
+                if postfix == "-IG":
+                    ratio = width / height
+                    if not is_instagram_aspect_ratio_compatible(width, height):
+                        warnings.append(
+                            f"Skipped -IG export: aspect ratio {ratio:.2f}:1 ({width}×{height}) "
+                            "is outside Instagram's uncropped feed range (3:4 max 1080×1440 to 1.91:1 max 1080×566). "
+                            "Crop before converting to preserve HDR."
+                        )
+                        continue
+
+                    max_ig_w, max_ig_h = compute_instagram_max_dims(width, height, require_even=True)
+                    tw, th = compute_instagram_target_dims(width, height, require_even=True)
+                    if width < IG_MIN_WIDTH:
+                        warnings.append(
+                            f"-IG ({tw}×{th}) is below Instagram's 320 px minimum width "
+                            f"(max for {ratio:.2f}:1 is {max_ig_w}×{max_ig_h}); Instagram will upscale to 320 px."
+                        )
+                    elif width < max_ig_w:
+                        warnings.append(
+                            f"-IG ({tw}×{th}) is below Instagram's {max_ig_w}×{max_ig_h} max dimensions "
+                            f"for its {ratio:.2f}:1 aspect ratio."
+                        )
+                else:
+                    tw, th = compute_resized_dims(width, height, profile_limit, require_even=True)
                 social_jpg = resolve_output_path(
                     input_path, out_dir, suffix=f"_uhdr{postfix}", ext=".jpg"
                 )
@@ -464,4 +528,5 @@ def convert_png_to_uhdr(
         height=height,
         peak_nits=resolved_peak_nits,
         extra_outputs=tuple(extra_outputs),
+        warnings=tuple(warnings),
     )

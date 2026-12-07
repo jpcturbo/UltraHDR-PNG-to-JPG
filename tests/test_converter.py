@@ -16,9 +16,12 @@ if str(SRC_DIR) not in sys.path:
 
 from converter import (
     DEFAULT_OUTPUT_DIR,
+    compute_instagram_max_dims,
+    compute_instagram_target_dims,
     compute_resized_dims,
     convert_png_to_uhdr,
     find_tool,
+    is_instagram_aspect_ratio_compatible,
     load_configured_output_dir,
     measure_pq_peak_nits,
     resolve_output_path,
@@ -126,8 +129,12 @@ class ConverterTests(unittest.TestCase):
                 check=True,
             )
             self.assertIn("Ultra HDR Image: Yes", uhdr_probe.stdout)
-            self.assertIn("--useBaseColorSpace 0", uhdr_probe.stdout)
+            self.assertIn("--useBaseColorSpace 1", uhdr_probe.stdout)
             self.assertIn("--hdrCapacityMax 4.92611", uhdr_probe.stdout)
+
+            jpg_bytes = res1.output_path.read_bytes()
+            self.assertIn(b"urn:iso:std:iso:ts:21496:-1", jpg_bytes)
+            self.assertIn(b"http://ns.adobe.com/hdr-gain-map/1.0/", jpg_bytes)
 
             # Run again with default auto peak to verify conflict resolution + measurement
             res2 = convert_png_to_uhdr(
@@ -219,6 +226,139 @@ class ConverterTests(unittest.TestCase):
         self.assertEqual(compute_resized_dims(4000, 6000, 1440, require_even=True), (960, 1440))
         self.assertEqual(compute_resized_dims(1001, 701, 2048, require_even=True), (1000, 700))
 
+    def test_instagram_aspect_ratio_compatibility(self) -> None:
+        # Compatible: 3:4 (0.75) through 1.91:1
+        self.assertTrue(is_instagram_aspect_ratio_compatible(1080, 1440))
+        self.assertTrue(is_instagram_aspect_ratio_compatible(1080, 1350))
+        self.assertTrue(is_instagram_aspect_ratio_compatible(1080, 1080))
+        self.assertTrue(is_instagram_aspect_ratio_compatible(2400, 1600))
+        self.assertTrue(is_instagram_aspect_ratio_compatible(1920, 1080))
+        self.assertTrue(is_instagram_aspect_ratio_compatible(1910, 1000))
+
+        # Incompatible: 2:3 vertical, 9:16 vertical, 21:9 ultrawide, invalid dims
+        self.assertFalse(is_instagram_aspect_ratio_compatible(1080, 1620))
+        self.assertFalse(is_instagram_aspect_ratio_compatible(1080, 1920))
+        self.assertFalse(is_instagram_aspect_ratio_compatible(2560, 1080))
+        self.assertFalse(is_instagram_aspect_ratio_compatible(0, 1080))
+
+    def test_instagram_max_and_target_dims_by_ratio(self) -> None:
+        self.assertEqual(compute_instagram_max_dims(3000, 4000, require_even=True), (1080, 1440))
+        self.assertEqual(compute_instagram_max_dims(1152, 1440, require_even=True), (1080, 1350))
+        self.assertEqual(compute_instagram_max_dims(2000, 2000, require_even=True), (1080, 1080))
+        self.assertEqual(compute_instagram_max_dims(2400, 1600, require_even=True), (1080, 720))
+        self.assertEqual(compute_instagram_max_dims(1910, 1000, require_even=True), (1080, 566))
+
+        # Scales down when wider than 1080, preserves (even-aligned) when <= 1080
+        self.assertEqual(compute_instagram_target_dims(1152, 1440, require_even=True), (1080, 1350))
+        self.assertEqual(compute_instagram_target_dims(1080, 1350, require_even=True), (1080, 1350))
+        self.assertEqual(compute_instagram_target_dims(800, 1000, require_even=True), (800, 1000))
+
+    def test_social_media_export_warns_when_ig_below_ratio_max_or_min_width(self) -> None:
+        ffmpeg_bin = find_tool("ffmpeg")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            out_dir = tmp_dir / "out"
+
+            # 240x300 (4:5): below 320 px Instagram minimum width
+            tiny_png = tmp_dir / "tiny_4x5.png"
+            subprocess.run(
+                [
+                    str(ffmpeg_bin),
+                    "-y",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=240x300:rate=1",
+                    "-frames:v",
+                    "1",
+                    "-pix_fmt",
+                    "rgb48be",
+                    str(tiny_png),
+                ],
+                check=True,
+            )
+            res_tiny = convert_png_to_uhdr(
+                input_png=tiny_png,
+                output_dir=out_dir,
+                social_media_export=True,
+            )
+            self.assertTrue((out_dir / "tiny_4x5_uhdr-IG.jpg").is_file())
+            self.assertEqual(len(res_tiny.warnings), 1)
+            self.assertIn("320 px minimum width", res_tiny.warnings[0])
+            self.assertIn("1080×1350", res_tiny.warnings[0])
+
+            # 640x800 (4:5): between 320 and 1080, warns below 1080x1350 max for 4:5
+            mid_png = tmp_dir / "mid_4x5.png"
+            subprocess.run(
+                [
+                    str(ffmpeg_bin),
+                    "-y",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=640x800:rate=1",
+                    "-frames:v",
+                    "1",
+                    "-pix_fmt",
+                    "rgb48be",
+                    str(mid_png),
+                ],
+                check=True,
+            )
+            res_mid = convert_png_to_uhdr(
+                input_png=mid_png,
+                output_dir=out_dir,
+                social_media_export=True,
+            )
+            self.assertTrue((out_dir / "mid_4x5_uhdr-IG.jpg").is_file())
+            self.assertEqual(len(res_mid.warnings), 1)
+            self.assertIn("1080×1350 max dimensions", res_mid.warnings[0])
+
+    def test_social_media_export_skips_ig_and_warns_when_aspect_ratio_incompatible(self) -> None:
+        ffmpeg_bin = find_tool("ffmpeg")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            src_png = tmp_dir / "tall_2x3.png"
+            out_dir = tmp_dir / "out"
+
+            # 200x300 (2:3 = 0.67:1) is taller than Instagram's 3:4 (0.75:1) minimum
+            subprocess.run(
+                [
+                    str(ffmpeg_bin),
+                    "-y",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=200x300:rate=1",
+                    "-frames:v",
+                    "1",
+                    "-pix_fmt",
+                    "rgb48be",
+                    str(src_png),
+                ],
+                check=True,
+            )
+
+            res = convert_png_to_uhdr(
+                input_png=src_png,
+                output_dir=out_dir,
+                social_media_export=True,
+            )
+            self.assertTrue(res.output_path.is_file())
+            self.assertTrue((out_dir / "tall_2x3-SM.png").is_file())
+            self.assertTrue((out_dir / "tall_2x3_uhdr-FB.jpg").is_file())
+            self.assertTrue((out_dir / "tall_2x3_uhdr-WA.jpg").is_file())
+            self.assertFalse((out_dir / "tall_2x3_uhdr-IG.jpg").exists())
+            self.assertEqual(len(res.extra_outputs), 3)
+            self.assertEqual(len(res.warnings), 1)
+            self.assertIn("Skipped -IG export", res.warnings[0])
+
     def test_social_media_export_creates_all_outputs_and_resolves_conflicts(self) -> None:
         import struct
         import zlib
@@ -267,7 +407,7 @@ class ConverterTests(unittest.TestCase):
                 "social_test_uhdr.jpg": ("2400x1600", True),
                 "social_test-SM.png": ("2048x1365", False),
                 "social_test_uhdr-FB.jpg": ("2048x1366", True),
-                "social_test_uhdr-IG.jpg": ("1440x960", True),
+                "social_test_uhdr-IG.jpg": ("1080x720", True),
                 "social_test_uhdr-WA.jpg": ("1600x1066", True),
             }
             self.assertEqual(len(res1.extra_outputs), 4)
@@ -402,6 +542,7 @@ class ConverterTests(unittest.TestCase):
 
             controller = AppController(config_path=tmp_dir / "config.json")
             controller.outputDir = str(out_dir)
+            controller.socialMediaExport = False
 
             loop = QEventLoop()
             def check_done() -> None:
@@ -421,9 +562,71 @@ class ConverterTests(unittest.TestCase):
             self.assertEqual(model.rowCount(), 1)
             idx = model.index(0, 0)
             self.assertEqual(model.data(idx, HistoryModel.StatusRole), "done")
+            self.assertFalse(model.data(idx, HistoryModel.HasWarningRole))
+            self.assertFalse(controller.statusWarning)
             self.assertEqual(model.data(idx, HistoryModel.OutputNameRole), "drop_sample_uhdr.jpg")
             self.assertEqual(model.data(idx, HistoryModel.DimensionsRole), "64×64")
             self.assertTrue((out_dir / "drop_sample_uhdr.jpg").is_file())
+            controller.shutdown()
+
+    def test_controller_surfaces_warning_when_ig_aspect_ratio_incompatible(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtCore import QEventLoop, QTimer, QUrl
+        from PySide6.QtGui import QGuiApplication
+        from main import AppController, HistoryModel
+
+        ffmpeg_bin = find_tool("ffmpeg")
+        QGuiApplication.instance() or QGuiApplication([])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            png_path = tmp_dir / "wide_21x9.png"
+            out_dir = tmp_dir / "out"
+
+            subprocess.run(
+                [
+                    str(ffmpeg_bin),
+                    "-y",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=210x90:rate=1",
+                    "-frames:v",
+                    "1",
+                    "-pix_fmt",
+                    "rgb48be",
+                    str(png_path),
+                ],
+                check=True,
+            )
+
+            controller = AppController(config_path=tmp_dir / "config.json")
+            controller.outputDir = str(out_dir)
+
+            loop = QEventLoop()
+
+            def check_done() -> None:
+                if not controller.isBusy and controller.queueCount == 0:
+                    loop.quit()
+
+            controller.isBusyChanged.connect(check_done)
+            QTimer.singleShot(5000, loop.quit)
+
+            controller.enqueueUrls([QUrl.fromLocalFile(str(png_path))])
+            loop.exec()
+
+            model = controller.historyModel
+            self.assertEqual(model.rowCount(), 1)
+            idx = model.index(0, 0)
+            self.assertEqual(model.data(idx, HistoryModel.StatusRole), "done")
+            self.assertTrue(model.data(idx, HistoryModel.HasWarningRole))
+            self.assertIn("-IG skipped", model.data(idx, HistoryModel.SocialLabelRole))
+            self.assertIn("Skipped -IG export", model.data(idx, HistoryModel.MessageRole))
+            self.assertTrue(controller.statusWarning)
+            self.assertFalse(controller.statusError)
+            self.assertFalse((out_dir / "wide_21x9_uhdr-IG.jpg").exists())
             controller.shutdown()
 
     def test_config_output_dir_load_and_save(self) -> None:

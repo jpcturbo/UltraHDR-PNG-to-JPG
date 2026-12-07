@@ -20,7 +20,7 @@ A Windows desktop drag-and-drop GUI built with **Python**, **PySide6**, and **Qt
 - **Social Media Export (checked by default):** Optionally generates aspect-ratio-preserved resized copies alongside the full-resolution `_uhdr.jpg`:
   - `<name>-SM.png` — `2048 px` long axis (preserves `cICP` BT.2020 + PQ tags)
   - `<name>_uhdr-FB.jpg` — `2048 px` long axis Ultra HDR JPEG (Facebook)
-  - `<name>_uhdr-IG.jpg` — `1440 px` long axis Ultra HDR JPEG (Instagram)
+  - `<name>_uhdr-IG.jpg` — `1080 px` max width Ultra HDR JPEG (Instagram; skipped with a warning if the aspect ratio is outside Instagram's uncropped `3:4` to `1.91:1` feed range, and warns if width is below `320 px` or below the `1080 px` target for that ratio)
   - `<name>_uhdr-WA.jpg` — `1600 px` long axis Ultra HDR JPEG (WhatsApp standard photo; send main `_uhdr.jpg` as a Document for untouched full resolution)
 
 ---

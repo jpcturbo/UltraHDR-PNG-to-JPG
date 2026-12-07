@@ -82,7 +82,7 @@ if ($ForceDownload -or -not (Test-Path $UhdrOut)) {
             $OutBuild = Join-Path $BuildDir "out"
 
             git clone --depth 1 https://github.com/google/libultrahdr.git $SrcClone
-            & $CmakeExe -S $SrcClone -B $OutBuild -DUHDR_BUILD_DEPS=1 -DUHDR_ENABLE_HEIF=0 -DUHDR_BUILD_EXAMPLES=1
+            & $CmakeExe -S $SrcClone -B $OutBuild -DUHDR_BUILD_DEPS=1 -DUHDR_ENABLE_HEIF=0 -DUHDR_BUILD_EXAMPLES=1 -DUHDR_WRITE_XMP=ON -DUHDR_WRITE_ISO=ON
             & $CmakeExe --build $OutBuild --config Release --target ultrahdr_app -j 8
 
             $BuiltExe = Join-Path $OutBuild "Release\ultrahdr_app.exe"

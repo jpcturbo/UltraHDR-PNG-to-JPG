@@ -66,8 +66,8 @@ Instagram strips HDR from 32-bit PNGs, so convert the `PNG-HDR` to an **ISO 2149
 # 1. Extract 10-bit P010 raw frames (enforce even dimensions + BT.2020 limited range)
 ffmpeg -y -i input_hdr.png -vf "crop=trunc(iw/2)*2:trunc(ih/2)*2:0:0,scale=out_color_matrix=bt2020:out_range=tv" -pix_fmt p010le -f rawvideo hdr.raw
 
-# 2. Encode Ultra HDR Gain Map JPEG (-C 2 = HDR BT.2100/2020, -c 0 = SDR BT.709, -t 2 = PQ, -a 0 = P010, -R 0 = narrow range, -L = actual image peak nits)
-ultrahdr_app -m 0 -p hdr.raw -w <EVEN_WIDTH> -h <EVEN_HEIGHT> -a 0 -C 2 -c 0 -t 2 -R 0 -L <IMAGE_PEAK_NITS> -q 92 -Q 90 -z output_uhdr.jpg
+# 2. Encode Ultra HDR Gain Map JPEG (-C 2 = HDR BT.2100/2020, -c 0 = SDR BT.709, -t 2 = PQ, -a 0 = P010, -R 0 = narrow range, -M 0 = single-channel gain map for XMP+ISO, -L = actual image peak nits)
+ultrahdr_app -m 0 -p hdr.raw -w <EVEN_WIDTH> -h <EVEN_HEIGHT> -a 0 -C 2 -c 0 -t 2 -R 0 -M 0 -L <IMAGE_PEAK_NITS> -q 92 -Q 90 -z output_uhdr.jpg
 ```
 
 

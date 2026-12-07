@@ -61,6 +61,7 @@ class JobEntry:
     peak_label: str = ""
     social_label: str = ""
     status: str = "queued"  # queued | converting | done | error
+    has_warning: bool = False
     message: str = "Waiting in queue..."
 
 
@@ -75,7 +76,8 @@ class HistoryModel(QAbstractListModel):
     PeakLabelRole = Qt.UserRole + 6
     SocialLabelRole = Qt.UserRole + 7
     StatusRole = Qt.UserRole + 8
-    MessageRole = Qt.UserRole + 9
+    HasWarningRole = Qt.UserRole + 9
+    MessageRole = Qt.UserRole + 10
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -99,6 +101,7 @@ class HistoryModel(QAbstractListModel):
             self.PeakLabelRole: item.peak_label,
             self.SocialLabelRole: item.social_label,
             self.StatusRole: item.status,
+            self.HasWarningRole: item.has_warning,
             self.MessageRole: item.message,
         }
         return role_map.get(role)
@@ -113,6 +116,7 @@ class HistoryModel(QAbstractListModel):
             self.PeakLabelRole: b"peakLabel",
             self.SocialLabelRole: b"socialLabel",
             self.StatusRole: b"status",
+            self.HasWarningRole: b"hasWarning",
             self.MessageRole: b"message",
         }
 
@@ -131,7 +135,7 @@ class HistoryModel(QAbstractListModel):
         self.endInsertRows()
         return entry
 
-    def update_entry(self, entry: JobEntry, **changes: str) -> None:
+    def update_entry(self, entry: JobEntry, **changes: object) -> None:
         """Mutate fields on an existing entry and notify QML views."""
         for key, value in changes.items():
             setattr(entry, key, value)
@@ -154,7 +158,7 @@ class ConversionWorker(QObject):
     """Runs PNG-to-Ultra-HDR conversions sequentially on a background QThread."""
 
     stepProgress = Signal(object, str)
-    jobFinished = Signal(object, bool, str, str, str, str, str)
+    jobFinished = Signal(object, bool, bool, str, str, str, str, str)
 
     @Slot(object, str, str, int, int, int, bool)
     def processJob(
@@ -180,28 +184,51 @@ class ConversionWorker(QObject):
             )
             dims = f"{result.width}×{result.height}"
             peak_label = f"{result.peak_nits} nits"
-            social_label = (
-                f"+{len(result.extra_outputs)} Social" if result.extra_outputs else ""
-            )
-            extra_note = (
-                f" + {len(result.extra_outputs)} social files"
-                if result.extra_outputs
-                else ""
-            )
+            has_warning = bool(result.warnings)
+            if has_warning:
+                ig_skipped = any("Skipped -IG" in w for w in result.warnings)
+                if ig_skipped:
+                    social_label = (
+                        f"+{len(result.extra_outputs)} Social (-IG skipped)"
+                        if result.extra_outputs
+                        else "-IG skipped"
+                    )
+                else:
+                    social_label = (
+                        f"+{len(result.extra_outputs)} Social (!)"
+                        if result.extra_outputs
+                        else "Warning"
+                    )
+                finish_msg = (
+                    f"Saved to {result.output_path.name} · {'; '.join(result.warnings)}"
+                )
+            else:
+                social_label = (
+                    f"+{len(result.extra_outputs)} Social" if result.extra_outputs else ""
+                )
+                extra_note = (
+                    f" + {len(result.extra_outputs)} social files"
+                    if result.extra_outputs
+                    else ""
+                )
+                finish_msg = (
+                    f"Saved to {result.output_path.name}{extra_note} · Peak {result.peak_nits} nits"
+                )
             self.jobFinished.emit(
                 entry,
                 True,
+                has_warning,
                 str(result.output_path),
                 dims,
                 peak_label,
                 social_label,
-                f"Saved to {result.output_path.name}{extra_note} · Peak {result.peak_nits} nits",
+                finish_msg,
             )
         except ConversionError as exc:
-            self.jobFinished.emit(entry, False, "", "", "", "", str(exc))
+            self.jobFinished.emit(entry, False, False, "", "", "", "", str(exc))
         except Exception as exc:  # pragma: no cover - safety net for unexpected OS errors
             self.jobFinished.emit(
-                entry, False, "", "", "", "", f"Unexpected error: {exc}"
+                entry, False, False, "", "", "", "", f"Unexpected error: {exc}"
             )
 
 
@@ -218,6 +245,7 @@ class AppController(QObject):
     queueCountChanged = Signal()
     statusTextChanged = Signal()
     statusErrorChanged = Signal()
+    statusWarningChanged = Signal()
 
     _dispatchJob = Signal(object, str, str, int, int, int, bool)
 
@@ -237,6 +265,7 @@ class AppController(QObject):
         self._is_busy = False
         self._status_text = "Drop one or more PNG files to convert to Ultra HDR JPEG."
         self._status_error = False
+        self._status_warning = False
 
         self._history_model = HistoryModel(self)
         self._queue: deque[tuple[JobEntry, Path, Path, int, int, int, bool]] = deque()
@@ -340,13 +369,22 @@ class AppController(QObject):
     def statusError(self) -> bool:  # noqa: N802
         return self._status_error
 
-    def _set_status(self, text: str, is_error: bool = False) -> None:
+    @Property(bool, notify=statusWarningChanged)
+    def statusWarning(self) -> bool:  # noqa: N802
+        return self._status_warning
+
+    def _set_status(
+        self, text: str, is_error: bool = False, is_warning: bool = False
+    ) -> None:
         if text != self._status_text:
             self._status_text = text
             self.statusTextChanged.emit()
         if is_error != self._status_error:
             self._status_error = is_error
             self.statusErrorChanged.emit()
+        if is_warning != self._status_warning:
+            self._status_warning = is_warning
+            self.statusWarningChanged.emit()
 
     @Slot("QVariantList")
     def enqueueUrls(self, urls: list) -> None:  # noqa: N802
@@ -473,11 +511,12 @@ class AppController(QObject):
         self._history_model.update_entry(entry, message=message)
         self._set_status(f"{entry.source_name}: {message}", is_error=False)
 
-    @Slot(object, bool, str, str, str, str, str)
+    @Slot(object, bool, bool, str, str, str, str, str)
     def _on_job_finished(
         self,
         entry: JobEntry,
         success: bool,
+        has_warning: bool,
         output_path: str,
         dimensions: str,
         peak_label: str,
@@ -489,6 +528,7 @@ class AppController(QObject):
             self._history_model.update_entry(
                 entry,
                 status="done",
+                has_warning=has_warning,
                 output_name=out_name,
                 output_path=output_path,
                 dimensions=dimensions,
@@ -496,11 +536,15 @@ class AppController(QObject):
                 social_label=social_label,
                 message=message,
             )
-            self._set_status(f"Created {out_name} ({dimensions})", is_error=False)
+            if has_warning:
+                self._set_status(message, is_error=False, is_warning=True)
+            else:
+                self._set_status(f"Created {out_name} ({dimensions})", is_error=False)
         else:
             self._history_model.update_entry(
                 entry,
                 status="error",
+                has_warning=False,
                 message=message,
             )
             self._set_status(f"Failed ({entry.source_name}): {message}", is_error=True)

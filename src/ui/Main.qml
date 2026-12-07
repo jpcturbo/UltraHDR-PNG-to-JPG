@@ -1174,7 +1174,7 @@ ApplicationWindow {
                             checked: backend.socialMediaExport
                             onToggled: backend.socialMediaExport = checked
                             ToolTip.visible: hovered
-                            ToolTip.text: "Creates a 2048px PNG (-SM) plus gain-mapped Ultra HDR JPEGs sized for Facebook (-FB), Instagram (-IG), and WhatsApp (-WA)."
+                            ToolTip.text: "Creates a 2048px PNG (-SM) plus gain-mapped Ultra HDR JPEGs sized for Facebook (-FB), Instagram (-IG, 1080px max width within 3:4 to 1.91:1), and WhatsApp (-WA)."
                         }
 
                         Item { Layout.fillWidth: true }
@@ -1197,7 +1197,7 @@ ApplicationWindow {
                                 badgeTextColor: root.c1OrangeBright
                             }
                             TelemetryBadge {
-                                labelText: "-IG · 1440"
+                                labelText: "-IG · 1080w"
                                 badgeColor: "#261d14"
                                 badgeBorder: "#593b1d"
                                 badgeTextColor: root.c1OrangeBright
@@ -1421,8 +1421,12 @@ ApplicationWindow {
             Layout.fillWidth: true
             implicitHeight: 32
             radius: 4
-            color: backend.statusError ? "#2b1919" : root.bgPanel
-            border.color: backend.statusError ? root.errorColor : root.borderHairline
+            color: backend.statusError
+                   ? "#2b1919"
+                   : (backend.statusWarning ? "#2b2314" : root.bgPanel)
+            border.color: backend.statusError
+                          ? root.errorColor
+                          : (backend.statusWarning ? root.c1Gold : root.borderHairline)
             border.width: 1
 
             RowLayout {
@@ -1437,15 +1441,28 @@ ApplicationWindow {
                     radius: 3.5
                     color: backend.statusError
                            ? root.errorColor
-                           : (backend.isBusy ? root.c1Gold : root.successColor)
+                           : ((backend.statusWarning || backend.isBusy) ? root.c1Gold : root.successColor)
                 }
 
                 Label {
+                    id: statusBarLabel
                     Layout.fillWidth: true
                     elide: Text.ElideMiddle
                     text: backend.statusText
                     font.pixelSize: 12
-                    color: backend.statusError ? "#fca5a5" : root.textPrimary
+                    color: backend.statusError
+                           ? "#fca5a5"
+                           : (backend.statusWarning ? "#fde68a" : root.textPrimary)
+
+                    MouseArea {
+                        id: statusHover
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        acceptedButtons: Qt.NoButton
+                    }
+
+                    ToolTip.visible: statusHover.containsMouse && statusBarLabel.truncated
+                    ToolTip.text: backend.statusText
                 }
 
                 TelemetryBadge {
@@ -1532,19 +1549,23 @@ ApplicationWindow {
 
                 delegate: Rectangle {
                     width: historyList.width
-                    height: 58
+                    height: Math.max(58, cardRow.implicitHeight + 18)
                     radius: 5
                     color: root.bgPanel
                     border.color: {
                         if (model.status === "error") return root.errorColor
                         if (model.status === "converting") return root.c1Orange
+                        if (model.status === "done" && model.hasWarning) return root.c1Gold
                         if (model.status === "done") return "#354a39"
                         return root.borderHairline
                     }
                     border.width: 1
 
                     RowLayout {
-                        anchors.fill: parent
+                        id: cardRow
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
                         anchors.leftMargin: 12
                         anchors.rightMargin: 10
                         spacing: 10
@@ -1552,9 +1573,10 @@ ApplicationWindow {
                         // Left accent status bar
                         Rectangle {
                             width: 3
-                            height: 34
+                            height: Math.max(34, cardCol.implicitHeight)
                             radius: 1.5
                             color: {
+                                if (model.status === "done" && model.hasWarning) return root.c1Gold
                                 if (model.status === "done") return root.successColor
                                 if (model.status === "error") return root.errorColor
                                 if (model.status === "converting") return root.c1Gold
@@ -1563,6 +1585,7 @@ ApplicationWindow {
                         }
 
                         ColumnLayout {
+                            id: cardCol
                             Layout.fillWidth: true
                             spacing: 3
 
@@ -1598,9 +1621,9 @@ ApplicationWindow {
                                 TelemetryBadge {
                                     visible: model.socialLabel !== ""
                                     labelText: model.socialLabel
-                                    badgeColor: "#16242c"
-                                    badgeBorder: "#294d61"
-                                    badgeTextColor: root.hdrCyan
+                                    badgeColor: model.hasWarning ? "#2b2314" : "#16242c"
+                                    badgeBorder: model.hasWarning ? "#7a5b1e" : "#294d61"
+                                    badgeTextColor: model.hasWarning ? root.c1Gold : root.hdrCyan
                                 }
                             }
 
@@ -1608,8 +1631,10 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 text: model.message
                                 font.pixelSize: 11
-                                color: model.status === "error" ? "#fca5a5" : root.textSecondary
-                                elide: Text.ElideMiddle
+                                wrapMode: Text.WordWrap
+                                color: model.status === "error"
+                                       ? "#fca5a5"
+                                       : (model.hasWarning ? "#fde68a" : root.textSecondary)
                             }
                         }
 
