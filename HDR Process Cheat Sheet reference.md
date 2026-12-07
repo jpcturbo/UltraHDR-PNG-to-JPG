@@ -71,5 +71,11 @@ ultrahdr_app -m 0 -p hdr.raw -w <EVEN_WIDTH> -h <EVEN_HEIGHT> -a 0 -C 2 -c 0 -t 
 ```
 
 
-2. **Transfer unmodified:** Copy `output_uhdr.jpg` to your phone via USB, Quick Share, or Google Drive (full-resolution download). Never send via SMS/MMS or messaging apps.
-3. **Post cleanly:** In Instagram, enable **Settings and activity → Media quality → Upload at highest quality**, then post to your **Feed** without applying any Instagram filters, crops, or brightness adjustments (any in-app edit discards the gain map).
+2. **Prepare for Instagram (`-IG`):** Crop your source `PNG-HDR` to an uncropped Instagram feed aspect ratio (`3:4` max `1080×1440` through `1.91:1` max `1080×566`, e.g., `4:5` = `1080×1350`) before converting so `UltraHDRConverter` produces `<name>_uhdr-IG.jpg` (`1080 px` max width, single-channel `-M 0`, dual XMP + ISO 21496-1 metadata).
+3. **Upload Option A — Desktop Web (`instagram.com` in Chrome on Windows HDR PC):**
+   * Select `<name>_uhdr-IG.jpg` in the web post creator (it will render in HDR in the initial crop screen).
+   * Click the crop icon and switch from `1:1` to **Original**; do not apply any filters, crops, or adjustments.
+   * Click **Next** and **Share**. *(Note: the preview during the finalization steps appears as SDR in the browser UI, which is normal—the published post retains HDR.)*
+4. **Upload Option B — Mobile App (iPhone, Pixel, or Galaxy S24+ / newer):**
+   * Transfer `<name>_uhdr-IG.jpg` unmodified via USB, AirDrop, Quick Share, or full-resolution cloud download (never SMS/MMS or messaging apps).
+   * In Instagram, enable **Settings and activity → Media quality → Upload at highest quality**, then post to your **Feed** without applying any filters, crops, or adjustments (note: older Android phones lacking native Ultra HDR photo support, such as the Galaxy S23 Ultra, may flatten uploads to SDR in the mobile app).
