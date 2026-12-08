@@ -17,9 +17,9 @@ A cross-platform (**Windows & Linux**) desktop drag-and-drop GUI built with **Py
   - Encodes ISO 21496-1 Gain Map JPEGs via `ultrahdr_app` (`-a 0 -C 2 -c 0 -t 2 -R 0`).
 - **Content-Adaptive Auto Peak (`-L`):** Samples each PNG's 99th-percentile PQ luminance (capped at `600` nits) so highlights stay bright across monitors and mobile OLED displays while preserving full highlight headroom in `maxContentBoost`. Manual override is available when `Auto Peak` is unchecked.
 - **Automatic Conflict Numbering:** Saves to your configured `output_dir` in `config.json` (defaults to `~/Pictures/UltraHDR` if left blank, and can be changed anytime in the UI) as `<name>_uhdr.jpg`, appending ` (1)`, ` (2)`, etc. on filename collisions.
-- **Social Media Export (checked by default):** Optionally generates aspect-ratio-preserved resized copies alongside the full-resolution `_uhdr.jpg`:
+- **Social Media Export (checked by default):** Optionally generates social-ready copies alongside the full-resolution `_uhdr.jpg`:
   - `<name>-SM.png` — `2048 px` long axis (preserves `cICP` BT.2020 + PQ tags)
-  - `<name>_uhdr-FB.jpg` — `2048 px` long axis Ultra HDR JPEG (Facebook)
+  - `<name>_hdr-FB.mp4` — **Facebook HDR Video** (native aspect ratio, strictly static 10-bit HLG `arib-std-b67` BT.2020 HEVC/`hvc1` MP4, checked by default with a `3–30s` duration selector defaulting to `7s`; proportionally scaled via `zscale` Lanczos up to `1080×1920` portrait / `1920×1080` landscape with no cropping or black bars)
   - `<name>_uhdr-IG.jpg` — `1080 px` max width Ultra HDR JPEG (Instagram; skipped with a warning if the aspect ratio is outside Instagram's uncropped `3:4` to `1.91:1` feed range, and warns if width is below `320 px` or below the `1080 px` target for that ratio)
   - `<name>_uhdr-WA.jpg` — `1600 px` long axis Ultra HDR JPEG (WhatsApp standard photo; send main `_uhdr.jpg` as a Document for untouched full resolution)
 

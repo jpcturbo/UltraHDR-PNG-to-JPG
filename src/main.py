@@ -42,6 +42,9 @@ from converter import (
     CONFIG_PATH,
     ConversionError,
     DEFAULT_OUTPUT_DIR,
+    FB_VIDEO_DEFAULT_DURATION,
+    FB_VIDEO_MAX_DURATION,
+    FB_VIDEO_MIN_DURATION,
     convert_png_to_uhdr,
     load_configured_output_dir,
     save_configured_output_dir,
@@ -159,7 +162,7 @@ class ConversionWorker(QObject):
     stepProgress = Signal(object, str)
     jobFinished = Signal(object, bool, bool, str, str, str, str, str)
 
-    @Slot(object, str, str, int, int, int, bool)
+    @Slot(object, str, str, int, int, int, bool, bool, int)
     def processJob(
         self,
         entry: JobEntry,
@@ -169,6 +172,8 @@ class ConversionWorker(QObject):
         gainmap_quality: int,
         target_peak_nits: int,
         social_media_export: bool,
+        facebook_video_export: bool,
+        facebook_video_duration: int,
     ) -> None:
         try:
             resolved_peak_arg = None if target_peak_nits <= 0 else target_peak_nits
@@ -179,18 +184,25 @@ class ConversionWorker(QObject):
                 gainmap_quality=gainmap_quality,
                 target_peak_nits=resolved_peak_arg,
                 social_media_export=social_media_export,
+                facebook_video_export=facebook_video_export,
+                facebook_video_duration=facebook_video_duration,
                 progress_cb=lambda msg: self.stepProgress.emit(entry, msg),
             )
             dims = f"{result.width}×{result.height}"
             peak_label = f"{result.peak_nits} nits"
             has_warning = bool(result.warnings)
             if has_warning:
-                ig_skipped = any("Skipped -IG" in w for w in result.warnings)
-                if ig_skipped:
+                skipped_tags: list[str] = []
+                if any("Skipped -IG" in w for w in result.warnings):
+                    skipped_tags.append("-IG")
+                if any("Skipped -FB" in w for w in result.warnings):
+                    skipped_tags.append("-FB")
+                if skipped_tags:
+                    skipped_note = f"{', '.join(skipped_tags)} skipped"
                     social_label = (
-                        f"+{len(result.extra_outputs)} Social (-IG skipped)"
+                        f"+{len(result.extra_outputs)} Social ({skipped_note})"
                         if result.extra_outputs
-                        else "-IG skipped"
+                        else skipped_note
                     )
                 else:
                     social_label = (
@@ -240,13 +252,15 @@ class AppController(QObject):
     autoPeakChanged = Signal()
     targetPeakNitsChanged = Signal()
     socialMediaExportChanged = Signal()
+    facebookVideoExportChanged = Signal()
+    facebookVideoDurationChanged = Signal()
     isBusyChanged = Signal()
     queueCountChanged = Signal()
     statusTextChanged = Signal()
     statusErrorChanged = Signal()
     statusWarningChanged = Signal()
 
-    _dispatchJob = Signal(object, str, str, int, int, int, bool)
+    _dispatchJob = Signal(object, str, str, int, int, int, bool, bool, int)
 
     def __init__(
         self,
@@ -261,13 +275,15 @@ class AppController(QObject):
         self._auto_peak = True
         self._target_peak_nits = 600
         self._social_media_export = True
+        self._facebook_video_export = True
+        self._facebook_video_duration = FB_VIDEO_DEFAULT_DURATION
         self._is_busy = False
         self._status_text = "Drop one or more PNG files to convert to Ultra HDR JPEG."
         self._status_error = False
         self._status_warning = False
 
         self._history_model = HistoryModel(self)
-        self._queue: deque[tuple[JobEntry, Path, Path, int, int, int, bool]] = deque()
+        self._queue: deque[tuple[JobEntry, Path, Path, int, int, int, bool, bool, int]] = deque()
 
         self._worker_thread = QThread(self)
         self._worker = ConversionWorker()
@@ -356,6 +372,28 @@ class AppController(QObject):
             self._social_media_export = flag
             self.socialMediaExportChanged.emit()
 
+    @Property(bool, notify=facebookVideoExportChanged)
+    def facebookVideoExport(self) -> bool:  # noqa: N802
+        return self._facebook_video_export
+
+    @facebookVideoExport.setter
+    def facebookVideoExport(self, value: bool) -> None:
+        flag = bool(value)
+        if flag != self._facebook_video_export:
+            self._facebook_video_export = flag
+            self.facebookVideoExportChanged.emit()
+
+    @Property(int, notify=facebookVideoDurationChanged)
+    def facebookVideoDuration(self) -> int:  # noqa: N802
+        return self._facebook_video_duration
+
+    @facebookVideoDuration.setter
+    def facebookVideoDuration(self, value: int) -> None:
+        clamped = max(FB_VIDEO_MIN_DURATION, min(FB_VIDEO_MAX_DURATION, int(value)))
+        if clamped != self._facebook_video_duration:
+            self._facebook_video_duration = clamped
+            self.facebookVideoDurationChanged.emit()
+
     @Property(bool, notify=isBusyChanged)
     def isBusy(self) -> bool:  # noqa: N802
         return self._is_busy
@@ -422,6 +460,8 @@ class AppController(QObject):
                     self._gainmap_quality,
                     0 if self._auto_peak else self._target_peak_nits,
                     self._social_media_export,
+                    self._facebook_video_export,
+                    self._facebook_video_duration,
                 )
             )
             accepted += 1
@@ -485,9 +525,17 @@ class AppController(QObject):
         if self._is_busy or not self._queue:
             return
 
-        entry, input_path, output_dir, base_q, gain_q, peak_nits, social_export = (
-            self._queue.popleft()
-        )
+        (
+            entry,
+            input_path,
+            output_dir,
+            base_q,
+            gain_q,
+            peak_nits,
+            social_export,
+            fb_video_export,
+            fb_video_duration,
+        ) = self._queue.popleft()
         self.queueCountChanged.emit()
 
         self._is_busy = True
@@ -507,6 +555,8 @@ class AppController(QObject):
             gain_q,
             peak_nits,
             social_export,
+            fb_video_export,
+            fb_video_duration,
         )
 
     @Slot(object, str)

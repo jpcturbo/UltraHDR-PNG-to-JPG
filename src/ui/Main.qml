@@ -6,9 +6,9 @@ import QtQuick.Dialogs
 ApplicationWindow {
     id: root
     width: 800
-    height: 730
+    height: 755
     minimumWidth: 680
-    minimumHeight: 610
+    minimumHeight: 635
     visible: true
     title: "Ultra HDR PNG Converter"
     color: "#1d1d1d"
@@ -1154,59 +1154,129 @@ ApplicationWindow {
                     }
                 }
 
-                // Social Media Export Row with Platform Badges
+                // Social Media Export Row with Platform Badges & Facebook HDR Video Options
                 Rectangle {
                     Layout.fillWidth: true
-                    implicitHeight: 36
+                    implicitHeight: socialExportCol.implicitHeight + 14
                     radius: 4
                     color: root.bgWell
                     border.color: root.borderHairline
                     border.width: 1
 
-                    RowLayout {
+                    ColumnLayout {
+                        id: socialExportCol
                         anchors.fill: parent
                         anchors.leftMargin: 10
                         anchors.rightMargin: 10
-                        spacing: 10
-
-                        StudioCheckBox {
-                            text: "Social Media Export"
-                            checked: backend.socialMediaExport
-                            onToggled: backend.socialMediaExport = checked
-                            ToolTip.visible: hovered
-                            ToolTip.text: "Creates a 2048px PNG (-SM) plus gain-mapped Ultra HDR JPEGs sized for Facebook (-FB), Instagram (-IG, 1080px max width within 3:4 to 1.91:1), and WhatsApp (-WA)."
-                        }
-
-                        Item { Layout.fillWidth: true }
+                        anchors.topMargin: 7
+                        anchors.bottomMargin: 7
+                        spacing: 7
 
                         RowLayout {
-                            spacing: 6
-                            opacity: backend.socialMediaExport ? 1.0 : 0.35
+                            Layout.fillWidth: true
+                            spacing: 10
+
+                            StudioCheckBox {
+                                text: "Social Media Export"
+                                checked: backend.socialMediaExport
+                                onToggled: backend.socialMediaExport = checked
+                                ToolTip.visible: hovered
+                                ToolTip.text: "Creates a 2048px PNG (-SM), gain-mapped Ultra HDR JPEGs for Instagram (-IG, 1080px max width within 3:4 to 1.91:1) and WhatsApp (-WA), plus an optional Facebook HDR Video (_hdr-FB.mp4)."
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            RowLayout {
+                                spacing: 6
+                                opacity: backend.socialMediaExport ? 1.0 : 0.35
+                                Behavior on opacity { NumberAnimation { duration: 120 } }
+
+                                TelemetryBadge {
+                                    labelText: "-SM · 2048 PNG"
+                                    badgeColor: "#222222"
+                                    badgeBorder: "#404040"
+                                    badgeTextColor: "#d6d6d6"
+                                }
+                                TelemetryBadge {
+                                    opacity: backend.facebookVideoExport ? 1.0 : 0.4
+                                    labelText: "_hdr-FB · " + backend.facebookVideoDuration + "s HLG"
+                                    badgeColor: "#16242c"
+                                    badgeBorder: "#294d61"
+                                    badgeTextColor: root.hdrCyan
+                                }
+                                TelemetryBadge {
+                                    labelText: "-IG · 1080w"
+                                    badgeColor: "#261d14"
+                                    badgeBorder: "#593b1d"
+                                    badgeTextColor: root.c1OrangeBright
+                                }
+                                TelemetryBadge {
+                                    labelText: "-WA · 1600"
+                                    badgeColor: "#261d14"
+                                    badgeBorder: "#593b1d"
+                                    badgeTextColor: root.c1OrangeBright
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            height: 1
+                            color: "#282828"
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 18
+                            spacing: 10
+                            opacity: backend.socialMediaExport ? 1.0 : 0.4
                             Behavior on opacity { NumberAnimation { duration: 120 } }
 
-                            TelemetryBadge {
-                                labelText: "-SM · 2048 PNG"
-                                badgeColor: "#222222"
-                                badgeBorder: "#404040"
-                                badgeTextColor: "#d6d6d6"
+                            StudioCheckBox {
+                                text: "Facebook HDR Video (Native 1080p HLG MP4)"
+                                enabled: backend.socialMediaExport
+                                checked: backend.facebookVideoExport
+                                onToggled: backend.facebookVideoExport = checked
+                                ToolTip.visible: hovered
+                                ToolTip.text: "Encodes a strictly static 10-bit HLG Rec.2020 HEVC video (<name>_hdr-FB.mp4) at your image's native aspect ratio (up to 1080×1920 portrait or 1920×1080 landscape, no black bars)."
                             }
-                            TelemetryBadge {
-                                labelText: "-FB · 2048"
-                                badgeColor: "#261d14"
-                                badgeBorder: "#593b1d"
-                                badgeTextColor: root.c1OrangeBright
-                            }
-                            TelemetryBadge {
-                                labelText: "-IG · 1080w"
-                                badgeColor: "#261d14"
-                                badgeBorder: "#593b1d"
-                                badgeTextColor: root.c1OrangeBright
-                            }
-                            TelemetryBadge {
-                                labelText: "-WA · 1600"
-                                badgeColor: "#261d14"
-                                badgeBorder: "#593b1d"
-                                badgeTextColor: root.c1OrangeBright
+
+                            Item { Layout.fillWidth: true }
+
+                            RowLayout {
+                                spacing: 6
+                                enabled: backend.socialMediaExport && backend.facebookVideoExport
+                                opacity: enabled ? 1.0 : 0.45
+
+                                Label {
+                                    text: "Duration"
+                                    font.pixelSize: 11
+                                    color: root.textSecondary
+                                }
+
+                                SpinBox {
+                                    id: fbVideoDurationSpin
+                                    from: 3
+                                    to: 30
+                                    stepSize: 1
+                                    value: backend.facebookVideoDuration
+                                    editable: true
+                                    implicitHeight: 26
+                                    implicitWidth: 88
+                                    validator: RegularExpressionValidator {
+                                        regularExpression: /^\s*\d{1,2}\s*s?\s*$/i
+                                    }
+                                    textFromValue: function(value, locale) {
+                                        return value + "s"
+                                    }
+                                    valueFromText: function(text, locale) {
+                                        var parsed = parseInt(text, 10)
+                                        return isNaN(parsed) ? backend.facebookVideoDuration : parsed
+                                    }
+                                    onValueModified: backend.facebookVideoDuration = value
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: "Static video duration in seconds (3–30s)."
+                                }
                             }
                         }
                     }

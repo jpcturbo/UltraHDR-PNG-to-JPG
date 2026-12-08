@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SRC_DIR = ROOT_DIR / "src"
@@ -15,10 +16,14 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from converter import (
+    ConversionError,
     DEFAULT_OUTPUT_DIR,
+    check_ffmpeg_hlg_capabilities,
+    compute_facebook_video_dims,
     compute_instagram_max_dims,
     compute_instagram_target_dims,
     compute_resized_dims,
+    convert_png_to_facebook_hdr_video,
     convert_png_to_uhdr,
     find_tool,
     is_instagram_aspect_ratio_compatible,
@@ -226,6 +231,29 @@ class ConverterTests(unittest.TestCase):
         self.assertEqual(compute_resized_dims(4000, 6000, 1440, require_even=True), (960, 1440))
         self.assertEqual(compute_resized_dims(1001, 701, 2048, require_even=True), (1000, 700))
 
+    def test_compute_facebook_video_dims_native_aspect(self) -> None:
+        # Portrait / square: up to 1080x1920, no upscaling
+        self.assertEqual(compute_facebook_video_dims(4000, 5000), (1080, 1350))
+        self.assertEqual(compute_facebook_video_dims(3000, 4000), (1080, 1440))
+        self.assertEqual(compute_facebook_video_dims(3000, 3000), (1080, 1080))
+        self.assertEqual(compute_facebook_video_dims(2160, 3840), (1080, 1920))
+        self.assertEqual(compute_facebook_video_dims(1080, 2400), (864, 1920))
+        self.assertEqual(compute_facebook_video_dims(400, 500), (400, 500))
+
+        # Landscape: up to 1920x1080, no upscaling
+        self.assertEqual(compute_facebook_video_dims(3840, 2160), (1920, 1080))
+        self.assertEqual(compute_facebook_video_dims(2400, 1600), (1620, 1080))
+        self.assertEqual(compute_facebook_video_dims(4000, 3000), (1440, 1080))
+        self.assertEqual(compute_facebook_video_dims(2560, 1080), (1920, 810))
+        self.assertEqual(compute_facebook_video_dims(1280, 720), (1280, 720))
+
+        # Odd dimensions align down/even within bounds
+        w, h = compute_facebook_video_dims(1081, 1920)
+        self.assertLessEqual(w, 1080)
+        self.assertLessEqual(h, 1920)
+        self.assertEqual(w % 2, 0)
+        self.assertEqual(h % 2, 0)
+
     def test_instagram_aspect_ratio_compatibility(self) -> None:
         # Compatible: 3:4 (0.75) through 1.91:1
         self.assertTrue(is_instagram_aspect_ratio_compatible(1080, 1440))
@@ -349,11 +377,13 @@ class ConverterTests(unittest.TestCase):
                 input_png=src_png,
                 output_dir=out_dir,
                 social_media_export=True,
+                facebook_video_duration=3,
             )
             self.assertTrue(res.output_path.is_file())
             self.assertTrue((out_dir / "tall_2x3-SM.png").is_file())
-            self.assertTrue((out_dir / "tall_2x3_uhdr-FB.jpg").is_file())
+            self.assertTrue((out_dir / "tall_2x3_hdr-FB.mp4").is_file())
             self.assertTrue((out_dir / "tall_2x3_uhdr-WA.jpg").is_file())
+            self.assertFalse((out_dir / "tall_2x3_uhdr-FB.jpg").exists())
             self.assertFalse((out_dir / "tall_2x3_uhdr-IG.jpg").exists())
             self.assertEqual(len(res.extra_outputs), 3)
             self.assertEqual(len(res.warnings), 1)
@@ -406,10 +436,11 @@ class ConverterTests(unittest.TestCase):
             expected_names = {
                 "social_test_uhdr.jpg": ("2400x1600", True),
                 "social_test-SM.png": ("2048x1365", False),
-                "social_test_uhdr-FB.jpg": ("2048x1366", True),
+                "social_test_hdr-FB.mp4": ("1620x1080", False),
                 "social_test_uhdr-IG.jpg": ("1080x720", True),
                 "social_test_uhdr-WA.jpg": ("1600x1066", True),
             }
+            self.assertFalse((out_dir / "social_test_uhdr-FB.jpg").exists())
             self.assertEqual(len(res1.extra_outputs), 4)
             for fname, (expected_dim, is_uhdr) in expected_names.items():
                 fpath = out_dir / fname
@@ -460,6 +491,34 @@ class ConverterTests(unittest.TestCase):
             self.assertIn("color_transfer=smpte2084", sm_stream)
             self.assertIn("color_primaries=bt2020", sm_stream)
 
+            # Verify _hdr-FB.mp4 native HLG metadata, pixel format, hvc1 tag, and default 7s duration
+            fb_stream = subprocess.run(
+                [
+                    str(ffprobe_bin),
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,codec_tag_string,duration",
+                    "-of",
+                    "default=noprint_wrappers=1",
+                    str(out_dir / "social_test_hdr-FB.mp4"),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout
+            self.assertIn("width=1620", fb_stream)
+            self.assertIn("height=1080", fb_stream)
+            self.assertIn("pix_fmt=yuv420p10le", fb_stream)
+            self.assertIn("color_transfer=arib-std-b67", fb_stream)
+            self.assertIn("color_primaries=bt2020", fb_stream)
+            self.assertIn("color_space=bt2020nc", fb_stream)
+            self.assertIn("color_range=tv", fb_stream)
+            self.assertIn("codec_tag_string=hvc1", fb_stream)
+            self.assertIn("duration=7.000000", fb_stream)
+
             # Second run should conflict-suffix all 5 outputs with (1)
             res2 = convert_png_to_uhdr(
                 input_png=src_png,
@@ -469,11 +528,146 @@ class ConverterTests(unittest.TestCase):
             self.assertEqual(res2.output_path.name, "social_test_uhdr (1).jpg")
             for extra_name in (
                 "social_test-SM (1).png",
-                "social_test_uhdr-FB (1).jpg",
+                "social_test_hdr-FB (1).mp4",
                 "social_test_uhdr-IG (1).jpg",
                 "social_test_uhdr-WA (1).jpg",
             ):
                 self.assertTrue((out_dir / extra_name).is_file(), f"Missing {extra_name}")
+
+    def test_facebook_hdr_video_4x5_portrait_native_dims(self) -> None:
+        ffmpeg_bin = find_tool("ffmpeg")
+        ffprobe_bin = find_tool("ffprobe")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            src_png = tmp_dir / "portrait_4x5.png"
+            out_dir = tmp_dir / "out"
+
+            subprocess.run(
+                [
+                    str(ffmpeg_bin),
+                    "-y",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=1600x2000:rate=1",
+                    "-frames:v",
+                    "1",
+                    "-pix_fmt",
+                    "rgb48be",
+                    str(src_png),
+                ],
+                check=True,
+            )
+
+            out_mp4 = convert_png_to_facebook_hdr_video(
+                input_png=src_png,
+                output_dir=out_dir,
+                duration_seconds=3,
+            )
+            self.assertEqual(out_mp4.name, "portrait_4x5_hdr-FB.mp4")
+            dims = subprocess.run(
+                [
+                    str(ffprobe_bin),
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=width,height",
+                    "-of",
+                    "csv=p=0:s=x",
+                    str(out_mp4),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+            self.assertEqual(dims, "1080x1350")
+
+    def test_facebook_hdr_video_can_be_disabled_independently(self) -> None:
+        ffmpeg_bin = find_tool("ffmpeg")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            src_png = tmp_dir / "no_fb.png"
+            out_dir = tmp_dir / "out"
+
+            subprocess.run(
+                [
+                    str(ffmpeg_bin),
+                    "-y",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=400x500:rate=1",
+                    "-frames:v",
+                    "1",
+                    "-pix_fmt",
+                    "rgb48be",
+                    str(src_png),
+                ],
+                check=True,
+            )
+
+            res = convert_png_to_uhdr(
+                input_png=src_png,
+                output_dir=out_dir,
+                social_media_export=True,
+                facebook_video_export=False,
+            )
+            self.assertTrue((out_dir / "no_fb-SM.png").is_file())
+            self.assertTrue((out_dir / "no_fb_uhdr-IG.jpg").is_file())
+            self.assertTrue((out_dir / "no_fb_uhdr-WA.jpg").is_file())
+            self.assertFalse((out_dir / "no_fb_hdr-FB.mp4").exists())
+            self.assertEqual(len(res.extra_outputs), 3)
+
+    def test_ffmpeg_hlg_capabilities_and_missing_support_handling(self) -> None:
+        ffmpeg_bin = find_tool("ffmpeg")
+        self.assertEqual(check_ffmpeg_hlg_capabilities(ffmpeg_bin), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            src_png = tmp_dir / "cap_test.png"
+            out_dir = tmp_dir / "out"
+            subprocess.run(
+                [
+                    str(ffmpeg_bin),
+                    "-y",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=200x250:rate=1",
+                    "-frames:v",
+                    "1",
+                    "-pix_fmt",
+                    "rgb48be",
+                    str(src_png),
+                ],
+                check=True,
+            )
+
+            with mock.patch(
+                "converter.check_ffmpeg_hlg_capabilities",
+                return_value=["zscale filter", "libx265 encoder"],
+            ):
+                with self.assertRaises(ConversionError) as ctx:
+                    convert_png_to_facebook_hdr_video(src_png, output_dir=out_dir)
+                self.assertIn("zscale filter", str(ctx.exception))
+                self.assertIn("libx265 encoder", str(ctx.exception))
+
+                res = convert_png_to_uhdr(
+                    input_png=src_png,
+                    output_dir=out_dir,
+                    social_media_export=True,
+                )
+                self.assertTrue(res.output_path.is_file())
+                self.assertFalse((out_dir / "cap_test_hdr-FB.mp4").exists())
+                self.assertTrue(any("Skipped -FB video export" in w for w in res.warnings))
 
     def test_qml_ui_loads_cleanly(self) -> None:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -612,7 +806,7 @@ class ConverterTests(unittest.TestCase):
                     loop.quit()
 
             controller.isBusyChanged.connect(check_done)
-            QTimer.singleShot(5000, loop.quit)
+            QTimer.singleShot(20000, loop.quit)
 
             controller.enqueueUrls([QUrl.fromLocalFile(str(png_path))])
             loop.exec()
@@ -626,7 +820,102 @@ class ConverterTests(unittest.TestCase):
             self.assertIn("Skipped -IG export", model.data(idx, HistoryModel.MessageRole))
             self.assertTrue(controller.statusWarning)
             self.assertFalse(controller.statusError)
+            self.assertTrue((out_dir / "wide_21x9_hdr-FB.mp4").is_file())
             self.assertFalse((out_dir / "wide_21x9_uhdr-IG.jpg").exists())
+            controller.shutdown()
+
+    def test_controller_facebook_video_defaults_duration_and_async_export(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtCore import QEventLoop, QTimer, QUrl
+        from PySide6.QtGui import QGuiApplication
+        from main import AppController, HistoryModel
+
+        ffmpeg_bin = find_tool("ffmpeg")
+        ffprobe_bin = find_tool("ffprobe")
+        QGuiApplication.instance() or QGuiApplication([])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            png_path = tmp_dir / "portrait_4x5.png"
+            out_dir = tmp_dir / "out"
+
+            subprocess.run(
+                [
+                    str(ffmpeg_bin),
+                    "-y",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=400x500:rate=1",
+                    "-frames:v",
+                    "1",
+                    "-pix_fmt",
+                    "rgb48be",
+                    str(png_path),
+                ],
+                check=True,
+            )
+
+            controller = AppController(config_path=tmp_dir / "config.json")
+            self.assertTrue(controller.socialMediaExport)
+            self.assertTrue(controller.facebookVideoExport)
+            self.assertEqual(controller.facebookVideoDuration, 7)
+
+            # Duration clamps cleanly to 3..30
+            controller.facebookVideoDuration = 1
+            self.assertEqual(controller.facebookVideoDuration, 3)
+            controller.facebookVideoDuration = 99
+            self.assertEqual(controller.facebookVideoDuration, 30)
+            controller.facebookVideoDuration = 4
+            self.assertEqual(controller.facebookVideoDuration, 4)
+
+            controller.outputDir = str(out_dir)
+
+            loop = QEventLoop()
+
+            def check_done() -> None:
+                if not controller.isBusy and controller.queueCount == 0:
+                    loop.quit()
+
+            controller.isBusyChanged.connect(check_done)
+            QTimer.singleShot(20000, loop.quit)
+
+            controller.enqueueUrls([QUrl.fromLocalFile(str(png_path))])
+            loop.exec()
+
+            model = controller.historyModel
+            self.assertEqual(model.rowCount(), 1)
+            idx = model.index(0, 0)
+            self.assertEqual(model.data(idx, HistoryModel.StatusRole), "done")
+
+            fb_path = out_dir / "portrait_4x5_hdr-FB.mp4"
+            self.assertTrue(fb_path.is_file())
+            fb_probe = subprocess.run(
+                [
+                    str(ffprobe_bin),
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=width,height,pix_fmt,color_transfer,color_primaries,codec_tag_string,duration",
+                    "-of",
+                    "default=noprint_wrappers=1",
+                    str(fb_path),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout
+            self.assertIn("width=400", fb_probe)
+            self.assertIn("height=500", fb_probe)
+            self.assertIn("pix_fmt=yuv420p10le", fb_probe)
+            self.assertIn("color_transfer=arib-std-b67", fb_probe)
+            self.assertIn("color_primaries=bt2020", fb_probe)
+            self.assertIn("codec_tag_string=hvc1", fb_probe)
+            self.assertIn("duration=4.000000", fb_probe)
             controller.shutdown()
 
     def test_config_output_dir_load_and_save(self) -> None:

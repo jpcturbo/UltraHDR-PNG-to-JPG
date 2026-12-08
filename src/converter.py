@@ -6,6 +6,7 @@ import array
 import heapq
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -48,10 +49,15 @@ def save_configured_output_dir(output_dir: Path, config_path: Path = CONFIG_PATH
 
 SOCIAL_PNG_LONG_AXIS = 2048
 SOCIAL_JPG_PROFILES: tuple[tuple[str, int], ...] = (
-    ("-FB", 2048),
     ("-IG", 1080),
     ("-WA", 1600),
 )
+FB_VIDEO_LONG_EDGE = 1920
+FB_VIDEO_SHORT_EDGE = 1080
+FB_VIDEO_FPS = 30
+FB_VIDEO_DEFAULT_DURATION = 7
+FB_VIDEO_MIN_DURATION = 3
+FB_VIDEO_MAX_DURATION = 30
 IG_MIN_WIDTH = 320           # Below 320 px width, Instagram upscales to 320 px
 IG_MAX_WIDTH = 1080          # Above 1080 px width, Instagram downscales to 1080 px
 IG_MIN_ASPECT_RATIO = 0.75   # 3:4 portrait (1080x1440 max uncropped IG feed ratio)
@@ -167,6 +173,52 @@ def compute_resized_dims(
     if require_even:
         return max(2, 2 * round(raw_w / 2)), max(2, 2 * round(raw_h / 2))
     return max(1, round(raw_w)), max(1, round(raw_h))
+
+
+def compute_fit_dims(
+    src_w: int,
+    src_h: int,
+    max_w: int,
+    max_h: int,
+    require_even: bool = True,
+    allow_upscale: bool = False,
+) -> tuple[int, int]:
+    """Scale (src_w, src_h) proportionally to fit within (max_w, max_h) without cropping."""
+    if src_w <= 0 or src_h <= 0 or max_w <= 0 or max_h <= 0:
+        raise ValueError("Source and target dimensions must be positive.")
+
+    scale = min(max_w / src_w, max_h / src_h)
+    if not allow_upscale:
+        scale = min(1.0, scale)
+    raw_w = src_w * scale
+    raw_h = src_h * scale
+    if require_even:
+        max_even_w = max(2, max_w - (max_w % 2))
+        max_even_h = max(2, max_h - (max_h % 2))
+        fitted_w = min(max_even_w, max(2, 2 * round(raw_w / 2)))
+        fitted_h = min(max_even_h, max(2, 2 * round(raw_h / 2)))
+        return fitted_w, fitted_h
+    return min(max_w, max(1, round(raw_w))), min(max_h, max(1, round(raw_h)))
+
+
+def compute_facebook_video_dims(
+    src_w: int,
+    src_h: int,
+    require_even: bool = True,
+) -> tuple[int, int]:
+    """Compute native-aspect 1080p dimensions for Facebook Feed HDR video without padding."""
+    if src_w <= src_h:
+        max_w, max_h = FB_VIDEO_SHORT_EDGE, FB_VIDEO_LONG_EDGE
+    else:
+        max_w, max_h = FB_VIDEO_LONG_EDGE, FB_VIDEO_SHORT_EDGE
+    return compute_fit_dims(
+        src_w,
+        src_h,
+        max_w=max_w,
+        max_h=max_h,
+        require_even=require_even,
+        allow_upscale=False,
+    )
 
 
 def _run_subprocess(args: list[str], step_name: str) -> subprocess.CompletedProcess[str]:
@@ -381,6 +433,126 @@ def _encode_uhdr_jpeg(
         raise ConversionError(f"ultrahdr_app produced no output at: {out_jpg}")
 
 
+def check_ffmpeg_hlg_capabilities(ffmpeg_bin: Path) -> list[str]:
+    """Return a list of missing FFmpeg features required for HLG HEVC video encoding."""
+    missing: list[str] = []
+
+    filters_proc = _run_subprocess(
+        [str(ffmpeg_bin), "-hide_banner", "-filters"],
+        "ffmpeg (-filters)",
+    )
+    if not re.search(r"(?m)^\s*[T\.][S\.][C\.]\s+zscale\b", filters_proc.stdout):
+        missing.append("zscale filter")
+
+    encoders_proc = _run_subprocess(
+        [str(ffmpeg_bin), "-hide_banner", "-encoders"],
+        "ffmpeg (-encoders)",
+    )
+    if not re.search(r"(?m)^\s*V[F\.][S\.][X\.][B\.][D\.]\s+libx265\b", encoders_proc.stdout):
+        missing.append("libx265 encoder")
+
+    return missing
+
+
+def convert_png_to_facebook_hdr_video(
+    input_png: Path,
+    output_dir: Path | None = None,
+    duration_seconds: int = FB_VIDEO_DEFAULT_DURATION,
+    progress_cb: Callable[[str], None] | None = None,
+    ffmpeg_bin: Path | None = None,
+    ffprobe_bin: Path | None = None,
+    src_dimensions: tuple[int, int] | None = None,
+) -> Path:
+    """Convert a 32-bit PQ Rec.2020 PNG into a static native-aspect 10-bit HLG Facebook MP4."""
+    input_path = Path(input_png)
+    out_dir = Path(output_dir) if output_dir is not None else load_configured_output_dir()
+
+    if not input_path.is_file():
+        raise ConversionError(f"Input file does not exist: {input_path}")
+    if input_path.suffix.lower() != ".png":
+        raise ConversionError(f"Expected a .png file, got: {input_path.name}")
+    if not (FB_VIDEO_MIN_DURATION <= duration_seconds <= FB_VIDEO_MAX_DURATION):
+        raise ConversionError(
+            f"Facebook HDR video duration must be {FB_VIDEO_MIN_DURATION}..{FB_VIDEO_MAX_DURATION}s "
+            f"(got {duration_seconds}s)"
+        )
+
+    resolved_ffmpeg = ffmpeg_bin if ffmpeg_bin is not None else find_tool("ffmpeg")
+    resolved_ffprobe = ffprobe_bin if ffprobe_bin is not None else find_tool("ffprobe")
+
+    missing_caps = check_ffmpeg_hlg_capabilities(resolved_ffmpeg)
+    if missing_caps:
+        raise ConversionError(
+            f"FFmpeg at '{resolved_ffmpeg}' is missing required support for Facebook HDR video: "
+            f"{', '.join(missing_caps)}."
+        )
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    raw_w, raw_h = (
+        src_dimensions
+        if src_dimensions is not None
+        else probe_dimensions(resolved_ffprobe, input_path)
+    )
+    target_w, target_h = compute_facebook_video_dims(raw_w, raw_h, require_even=True)
+    out_mp4 = resolve_output_path(input_path, out_dir, suffix="_hdr-FB", ext=".mp4")
+
+    if progress_cb:
+        progress_cb(
+            f"Encoding Facebook HDR Video ({out_mp4.name}, "
+            f"{target_w}×{target_h} HLG, {duration_seconds}s)..."
+        )
+
+    vf_filter = (
+        f"zscale=w={target_w}:h={target_h}:f=lanczos:"
+        "tin=smpte2084:pin=bt2020:min=gbr:rin=full:"
+        "t=arib-std-b67:m=bt2020nc:p=bt2020:r=limited,"
+        "format=yuv420p10le"
+    )
+    _run_subprocess(
+        [
+            str(resolved_ffmpeg),
+            "-y",
+            "-v",
+            "error",
+            "-loop",
+            "1",
+            "-framerate",
+            str(FB_VIDEO_FPS),
+            "-t",
+            str(duration_seconds),
+            "-i",
+            str(input_path),
+            "-vf",
+            vf_filter,
+            "-c:v",
+            "libx265",
+            "-crf",
+            "16",
+            "-preset",
+            "slow",
+            "-tag:v",
+            "hvc1",
+            "-movflags",
+            "+faststart",
+            "-color_primaries",
+            "bt2020",
+            "-color_trc",
+            "arib-std-b67",
+            "-colorspace",
+            "bt2020nc",
+            "-x265-params",
+            "hdr-opt=1:repeat-headers=1:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc",
+            str(out_mp4),
+        ],
+        "ffmpeg (Facebook HDR Video)",
+    )
+
+    if not out_mp4.is_file() or out_mp4.stat().st_size == 0:
+        raise ConversionError(f"ffmpeg produced no Facebook HDR video output at: {out_mp4}")
+
+    return out_mp4
+
+
 def convert_png_to_uhdr(
     input_png: Path,
     output_dir: Path | None = None,
@@ -388,6 +560,8 @@ def convert_png_to_uhdr(
     gainmap_quality: int = 90,
     target_peak_nits: int | None = None,
     social_media_export: bool = False,
+    facebook_video_export: bool = True,
+    facebook_video_duration: int = FB_VIDEO_DEFAULT_DURATION,
     progress_cb: Callable[[str], None] | None = None,
 ) -> ConversionResult:
     """Convert a 32-bit PQ Rec.2020 PNG into an ISO 21496-1 Ultra HDR JPEG."""
@@ -405,6 +579,13 @@ def convert_png_to_uhdr(
     if target_peak_nits is not None and not (203 <= target_peak_nits <= 10000):
         raise ConversionError(
             f"Target peak brightness must be 203..10000 nits (got {target_peak_nits})"
+        )
+    if social_media_export and facebook_video_export and not (
+        FB_VIDEO_MIN_DURATION <= facebook_video_duration <= FB_VIDEO_MAX_DURATION
+    ):
+        raise ConversionError(
+            f"Facebook HDR video duration must be {FB_VIDEO_MIN_DURATION}..{FB_VIDEO_MAX_DURATION}s "
+            f"(got {facebook_video_duration}s)"
         )
 
     ffprobe_bin = find_tool("ffprobe")
@@ -520,6 +701,21 @@ def convert_png_to_uhdr(
                     peak_nits=resolved_peak_nits,
                 )
                 extra_outputs.append(social_jpg)
+
+            if facebook_video_export:
+                try:
+                    fb_mp4 = convert_png_to_facebook_hdr_video(
+                        input_png=input_path,
+                        output_dir=out_dir,
+                        duration_seconds=facebook_video_duration,
+                        progress_cb=progress_cb,
+                        ffmpeg_bin=ffmpeg_bin,
+                        ffprobe_bin=ffprobe_bin,
+                        src_dimensions=(raw_w, raw_h),
+                    )
+                    extra_outputs.append(fb_mp4)
+                except ConversionError as exc:
+                    warnings.append(f"Skipped -FB video export: {exc}")
 
     return ConversionResult(
         input_path=input_path,
